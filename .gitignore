@@ -1,59 +1,13 @@
-# Python cache / bytecode
-__pycache__/
-*.py[cod]
-*$py.class
-.python-version
-
-# Artifacts / outputs
-.assets/
-_figures/
-_tables/
-_results/
-*_results/
-logs/
-sandbox/
-benchmarks/artifacts/
-benchmarks/data/
-benchmarks/data_archive/
-benchmarks/configs/bench/
-benchmarks/figures/
-benchmarks/reports/
-benchmarks/tables/
-benchmarks/tables_dummy/
-heavy_tail_dynamics_*.out
-heavy_tail_dynamics_*.err
-slurm-*.out
-
-# Latex build artifacts
-*.aux
-*.log
-
-# Serialized objects / checkpoints
-*.pkl
-
-# OS junk
-.codex
-.DS_Store
-Thumbs.db
-
-# Test / coverage / tooling caches
-.pytest_cache/
-.cache/
-.tmp_warp_cache/
-.coverage
-coverage.xml
-.mypy_cache/
-.ruff_cache/
-.hypothesis/
-.ipynb_checkpoints/
-
-# Build / packaging
-build/
-dist/
-*.egg-info/
-.eggs/
-
-# Environments
 .venv/
-venv/
-.tools/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.assets/
+logs/
+datasets/*.pt
+datasets/*.partial.pt
+figures/
+_figures/
+tables/
+_tables/
+_tmp/

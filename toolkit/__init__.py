@@ -1,1 +1,1 @@
-"""Tools specific to the heavy-tail dynamics benchmark."""
+"""Shared helpers for the reference-model benchmarks."""
