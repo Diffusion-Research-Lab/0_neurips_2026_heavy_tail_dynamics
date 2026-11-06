@@ -1,10 +1,13 @@
-include README.md
 include LICENSE
-include pyproject.toml
+include README.md
 include Makefile
+include pyproject.toml
+include job.slurm
 
-recursive-include benchmarks *.py *.sh *.slurm *.md *.txt *.yml *.yaml
+recursive-include configs *.yml *.yaml
+recursive-include datasets *.py
 recursive-include toolkit *.py *.yml *.yaml
-recursive-include setup *.py *.sh *.slurm *.txt *.yml *.yaml
+recursive-include tests *.py
+
 global-exclude __pycache__
 global-exclude *.py[cod]

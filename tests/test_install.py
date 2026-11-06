@@ -1,0 +1,85 @@
+"""Exercise environment rebuilding without downloading packages or submitting jobs."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ID = "0_neurips_2026_heavy_tail_dynamics"
+
+
+class InstallTests(unittest.TestCase):
+    def environment(self, root):
+        shell_init = root / "shell-init.sh"
+        shell_init.write_text("module() { :; }\nconda() { :; }\n")
+        env = {**os.environ, "BASH_ENV": str(shell_init), "WORK": str(root / "work"),
+               "SCRATCH": str(root / "scratch")}
+        for name in ("VENV", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+            env.pop(name, None)
+        return env
+
+    def test_reinstall_clears_damaged_packages_and_uses_work_in_jobs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self.environment(root)
+            venv = root / "work" / f"{PROJECT_ID}_runtime/venv"
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+            site = venv / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+            broken = site / "jeanzaydata-0.1.0.dist-info"
+            broken.mkdir()
+            (broken / "METADATA").write_text("Name: jeanzaydata\nVersion: 0.1.0\n")
+            override = site / "_benchmark_tensordict.pth"
+            override.write_text(str(venv / "benchmark_compat"))
+            (venv / "benchmark_compat").mkdir()
+            checkpoint = root / "work" / f"{PROJECT_ID}_assets/models/checkpoint.pt"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_bytes(b"keep trained weights")
+            recorder = root / "record-python"
+            calls = root / "calls.jsonl"
+            recorder.write_text(f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+            recorder.chmod(0o700)
+            result = subprocess.run(["make", "-s", "reinstall", f"VENV={venv}", f"PYTHON={recorder}"], cwd=ROOT,
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((venv / "bin/python").is_file())
+            self.assertTrue(list(site.glob("pip-*.dist-info/RECORD")))
+            self.assertFalse(broken.exists())
+            self.assertFalse(override.exists())
+            self.assertFalse((venv / "benchmark_compat").exists())
+            self.assertFalse((root / "scratch").exists())
+            self.assertEqual(checkpoint.read_bytes(), b"keep trained weights")
+            commands = [json.loads(line) for line in calls.read_text().splitlines()]
+            self.assertIn(["-m", "pip", "install", "--upgrade", "-e", ".[dev,data,reproduction]"], commands)
+            self.assertIn(["-m", "toolkit.check_install"], commands)
+            self.assertIn(["-m", "toolkit.vendor", "all"], commands)
+
+            binary_dir = root / "bin"
+            binary_dir.mkdir()
+            scheduler = binary_dir / "srun"
+            scheduler.write_text('#!/bin/bash\nprintf "%s\\n" "$2"\n')
+            scheduler.chmod(0o700)
+            env.update(PATH=f"{binary_dir}:{env['PATH']}", SLURM_CPUS_PER_TASK="2", SLURM_SUBMIT_DIR=str(ROOT))
+            result = subprocess.run(["bash", "job.slurm", "-c", "pass"], cwd=ROOT,
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(venv / "bin/python"))
+
+    def test_reinstall_refuses_to_clear_a_non_venv_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "checkpoint.pt"
+            marker.write_bytes(b"keep")
+            result = subprocess.run(["make", "-s", "reinstall", f"VENV={root}"], cwd=ROOT,
+                                    env=self.environment(root), capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Refusing to use a non-venv directory", result.stderr)
+            self.assertEqual(marker.read_bytes(), b"keep")
+
+
+if __name__ == "__main__":
+    unittest.main()
