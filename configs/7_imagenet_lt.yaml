@@ -1,0 +1,116 @@
+run:
+  name: imagenet_lt_100k
+  seed: 0
+  dtype: float32
+
+dataset:
+  kind: image
+  name: imagenet_lt
+  file: imagenet_lt_100k.pt
+  params:
+    image_size: 64
+    train_size: 100000
+  split:
+    standardize: false
+    random_state: 0
+    match_train_prior: true
+
+network:
+  name: transformer
+  params:
+    n_steps: 128
+    timestep_mode: continuous
+    patch_size: 4
+    num_layers: 12
+    num_attention_heads: 6
+    attention_head_dim: 64
+    dropout: 0.0
+    attention_bias: true
+    activation_fn: gelu-approximate
+    norm_type: ada_norm_single
+    norm_elementwise_affine: false
+
+models:
+  ddpm_v:
+    params:
+      n_steps: 128
+      sigma_max: 5.0
+      sampler: ddpm
+  dlpm_eps:
+    params:
+      n_steps: 128
+      alpha: 1.8
+      sampler: native
+  tedm_origin:
+    params:
+      n_steps: 64
+      nu: 2.2
+      sigma_min: 0.005
+      sigma_max: 5.0
+      sigma_data: 1.0
+      solver: edm_stochastic_heun
+  gaussian_flow_linear:
+    params:
+      n_steps: 128
+      sigma_max: 5.0
+      sampler: heun
+
+pilot:
+  n_samples: null
+  n_trials: 1
+  network:
+    params: {}
+  train:
+    n_epochs: 4
+    early_stopping_patience: 4
+    freq_logging: 2
+    stats_freq_epochs: 1
+  sweep:
+    ddpm_v:
+      model:
+        sigma_max: [2.0, 5.0, 8.0]
+      train:
+        lr: [0.00005, 0.0001, 0.0002]
+    dlpm_eps:
+      train:
+        lr: [0.00005, 0.0001, 0.0002]
+    tedm_origin:
+      train:
+        lr: [0.00005, 0.0001, 0.0002]
+    gaussian_flow_linear:
+      model:
+        sigma_max: [2.0, 5.0, 8.0]
+      train:
+        lr: [0.00005, 0.0001, 0.0002]
+
+train:
+  device: cuda
+  data_device: cpu
+  batch_size: 64
+  n_epochs: 64
+  early_stopping_patience: 24
+  lr: 0.0002
+  num_workers: 0
+  use_adamw: true
+  weight_decay: 0.0001
+  grad_clip_norm: 5.0
+  lr_schedule: cosine
+  warmup_steps: 250
+  cosine_eta_min_ratio: 0.05
+  freq_logging: 8
+  stats_freq_epochs: 1
+  log_grad_norm: true
+  ckpt_freq_epochs: 32
+  ckpt_keep_last: 4
+
+test:
+  batch_size: 64
+  loss_repeats: 1
+  n_samples: 32
+
+evaluation:
+  batch_size: 32
+  n_samples: 50000
+  classifier_batch_size: 64
+  n_rare_classes: 200
+  reference_prior: train
