@@ -1,0 +1,38 @@
+run:
+  name: learning_curves
+  dtype: float64
+  seeds: [0, 1, 2, 3, 4]
+dimensions: [5, 30, 50]
+train_sizes: [10, 30, 100, 300, 1000, 3000, 10000]
+dataset:
+  kind: synthetic
+  name: alpha_stable
+  params: {alpha: 1.7}
+  validation_size: 1000
+network:
+  name: mlp
+  params: {width: 240, depth: 4, time_dim: 128, dropout: 0.0, use_norm: true}
+models:
+  ddpm_v:
+    params: {n_steps: 128, sigma_max: 5.0, sampler: ddpm}
+  dlpm_eps:
+    params: {n_steps: 128, alpha: 1.8, sampler: native}
+train:
+  device: cuda
+  n_updates: 10000
+  batch_size: 1024
+  lr: 0.0005
+  weight_decay: 0.000001
+  grad_clip_norm: 10.0
+  warmup_steps: 400
+  cosine_eta_min_ratio: 0.05
+  log_every: 500
+evaluation:
+  n_samples: 100000
+  batch_size: 4096
+  loss_repeats: 4
+  tail_probability_max: 0.1
+  tail_probability_min: 0.001
+  tail_points: 21
+  feature_block: 4
+  mmd_subset: 1000
