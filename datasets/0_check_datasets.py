@@ -132,55 +132,17 @@ def check_cifar(data):
     return errors
 
 
-def check_imagenet(data):
-    errors = []
-    wnids = data.get("class_wnids", [])
-    if len(wnids) != 1000 or len(set(wnids)) != 1000:
-        errors.append("ImageNet: expected 1,000 distinct synsets in label order")
-    if data.get("source") != "ImageNet-LT official annotations" or data.get("image_size") != 64:
-        errors.append("ImageNet: wrong source or resolution")
-    expected = {"train": 100000, "val": 20000, "classifier_calibration": 12000,
-                "classifier_validation": 13000, "test": 25000}
-    seen = set()
-    for split, size in expected.items():
-        images, labels = data.get(split), data.get(f"{split}_labels")
-        if not isinstance(images, torch.Tensor) or images.shape != (size, 3, 64, 64) or images.dtype != torch.uint8:
-            errors.append(f"ImageNet {split}: expected uint8 images shaped ({size}, 3, 64, 64)")
-        valid_labels = isinstance(labels, torch.Tensor) and labels.shape == (size,) and labels.dtype == torch.long
-        valid_labels = valid_labels and not bool(((labels < 0) | (labels >= 1000)).any())
-        if not valid_labels:
-            errors.append(f"ImageNet {split}: invalid class labels")
-        else:
-            counts = torch.bincount(labels, minlength=1000)
-            if split == "train":
-                if int(counts.min()) != 4 or int(counts.max()) != 1105:
-                    errors.append("ImageNet train: expected proportional 100k subset, class counts ranging from 4 to 1,105")
-            elif not bool((counts == size // 1000).all()):
-                errors.append(f"ImageNet {split}: expected {size // 1000} images per class")
-            logger.info("ImageNet %s | images=%d | classes=%d/1000 | min/max=%d/%d",
-                        split, size, int((counts > 0).sum()), int(counts.min()), int(counts.max()))
-        paths = data.get("split_paths", {}).get(split, [])
-        unique = set(paths)
-        if len(paths) != size or len(unique) != size or seen.intersection(unique):
-            errors.append(f"ImageNet {split}: missing, repeated, or overlapping image paths")
-        if valid_labels and len(paths) == size and len(wnids) == 1000:
-            if any(Path(path).parent.name != wnids[label] for path, label in zip(paths, labels.tolist())):
-                errors.append(f"ImageNet {split}: paths do not match the recorded class synsets")
-        seen.update(unique)
-    return errors
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Check the datasets used by this benchmark.")
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--datasets", nargs="+", choices=("HRRR-east", "HRRR-west", "Fire", "CIFAR", "ImageNet"))
+    parser.add_argument("--datasets", nargs="+", choices=("HRRR-east", "HRRR-west", "Fire", "CIFAR"))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
     errors = []
     datasets = (("HRRR-east", "hrrr_east_hourly_precip_150d_nonzero.pt"),
                 ("HRRR-west", "hrrr_west_hourly_precip_150d_nonzero.pt"),
                 ("Fire", "us_wildfire_size.pt"),
-                ("CIFAR", "cifar100_lt.pt"), ("ImageNet", "imagenet_lt_100k.pt"))
+                ("CIFAR", "cifar100_lt.pt"))
     for name, filename in datasets:
         if args.datasets is not None and name not in args.datasets:
             continue
@@ -199,8 +161,6 @@ if __name__ == "__main__":
             errors += check_hrrr(name.split("-")[1], data)
         elif name == "CIFAR":
             errors += check_cifar(data)
-        elif name == "ImageNet":
-            errors += check_imagenet(data)
         else:
             if data.get("columns") != ["fire_size"] or data.get("units") != "acres":
                 errors.append("Fire: expected positive fire size in acres")

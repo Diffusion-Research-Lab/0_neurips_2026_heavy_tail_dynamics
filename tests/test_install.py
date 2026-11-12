@@ -1,4 +1,4 @@
-"""Exercise environment rebuilding without downloading packages or submitting jobs."""
+"""Exercise persistent installation without downloading packages or submitting jobs."""
 
 import json
 import os
@@ -23,19 +23,15 @@ class InstallTests(unittest.TestCase):
             env.pop(name, None)
         return env
 
-    def test_reinstall_clears_damaged_packages_and_uses_work_in_jobs(self):
+    def test_install_preserves_existing_packages_and_uses_work_in_jobs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = self.environment(root)
             venv = root / "work" / f"{PROJECT_ID}_runtime/venv"
             subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
             site = venv / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
-            broken = site / "jeanzaydata-0.1.0.dist-info"
-            broken.mkdir()
-            (broken / "METADATA").write_text("Name: jeanzaydata\nVersion: 0.1.0\n")
-            override = site / "_benchmark_tensordict.pth"
-            override.write_text(str(venv / "benchmark_compat"))
-            (venv / "benchmark_compat").mkdir()
+            marker = site / "existing_package.py"
+            marker.write_text("# Keep existing installations.\n")
             checkpoint = root / "work" / f"{PROJECT_ID}_assets/models/checkpoint.pt"
             checkpoint.parent.mkdir(parents=True)
             checkpoint.write_bytes(b"keep trained weights")
@@ -43,14 +39,12 @@ class InstallTests(unittest.TestCase):
             calls = root / "calls.jsonl"
             recorder.write_text(f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
             recorder.chmod(0o700)
-            result = subprocess.run(["make", "-s", "reinstall", f"VENV={venv}", f"PYTHON={recorder}"], cwd=ROOT,
+            result = subprocess.run(["make", "-s", "install", f"VENV={venv}", f"PYTHON={recorder}"], cwd=ROOT,
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((venv / "bin/python").is_file())
             self.assertTrue(list(site.glob("pip-*.dist-info/RECORD")))
-            self.assertFalse(broken.exists())
-            self.assertFalse(override.exists())
-            self.assertFalse((venv / "benchmark_compat").exists())
+            self.assertTrue(marker.is_file())
             self.assertFalse((root / "scratch").exists())
             self.assertEqual(checkpoint.read_bytes(), b"keep trained weights")
             commands = [json.loads(line) for line in calls.read_text().splitlines()]
@@ -69,12 +63,12 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), str(venv / "bin/python"))
 
-    def test_reinstall_refuses_to_clear_a_non_venv_directory(self):
+    def test_install_refuses_to_use_a_non_venv_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             marker = root / "checkpoint.pt"
             marker.write_bytes(b"keep")
-            result = subprocess.run(["make", "-s", "reinstall", f"VENV={root}"], cwd=ROOT,
+            result = subprocess.run(["make", "-s", "install", f"VENV={root}"], cwd=ROOT,
                                     env=self.environment(root), capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Refusing to use a non-venv directory", result.stderr)

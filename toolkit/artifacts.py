@@ -47,19 +47,7 @@ DATASET_PROVENANCE = {
         "generator": "jeanzaydata.fetch_real_data('cifar100_lt')",
         "preparation": "Resize images to 32x32, preserve the long-tailed class distribution, and split into train/validation/test sets.",
     },
-    "imagenet_lt": {
-        "origin": "ImageNet-LT official annotations and local ImageNet-1K images",
-        "preparation_script": "datasets/5_imagenet_lt_dataset.py",
-        "preparation": "Resize to 64x64, retain a seeded proportional 100,000-image subset of LT training and the official validation pool. Split original ImageNet validation per class into 12 evaluator calibration, 13 audit, and 25 reporting images. Resample validation/test for generative loss using the selected training prior; weight reporting examples exactly for label metrics.",
-    },
 }
-
-
-def add_dataset_provenance(data: dict) -> dict:
-    """Fill publication metadata without changing a previously trained checkpoint."""
-    data = dict(data)
-    data.setdefault("provenance", DATASET_PROVENANCE[data["name"]])
-    return data
 
 
 def _sha256(path: Path) -> str:
@@ -85,7 +73,7 @@ def record_provenance(output_dir: Path, device: str) -> None:
     """Record a compact software environment and source revision."""
     root = Path(__file__).resolve().parents[1]
     dependencies = {}
-    for name in ("torch", "gendynamics", "benchtools", "jeanzaydata"):
+    for name in ("torch", "gendynamics", "jeanzaydata"):
         try:
             dependencies[name] = metadata.version(name)
         except metadata.PackageNotFoundError:
@@ -113,6 +101,7 @@ def dataset_metadata(config: dict, tensors: tuple[torch.Tensor, ...], source_pat
         "seed": int(config["run"].get("seed", 0)),
         "normalization": "Per-coordinate training mean and standard deviation; zero deviations replaced by one."
         if dataset["split"].get("standardize") else "None",
+        "provenance": DATASET_PROVENANCE[dataset["name"]],
     }
     if source_path is not None:
         payload = torch.load(source_path, map_location="cpu", weights_only=True)
@@ -123,7 +112,7 @@ def dataset_metadata(config: dict, tensors: tuple[torch.Tensor, ...], source_pat
         if "conditioning" in payload:
             result["source"].update({key: payload[key] for key in
                                      ("conditioning", "complete_hours", "zero_hours", "nonzero_hours", "split_seed")})
-    return add_dataset_provenance(result)
+    return result
 
 
 def plot_samples(samples: torch.Tensor, reference: torch.Tensor, output_path: Path) -> None:

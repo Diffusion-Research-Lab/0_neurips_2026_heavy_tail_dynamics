@@ -9,13 +9,36 @@ import numpy as np
 STYLES = {
     "ddpm_v": ("DDPM-V", "tab:orange", ":", "o"),
     "ddim_v": ("DDIM-V", "tab:red", "--", "v"),
-    "dlpm_eps_zero": ("DLPM-Eps (zero)", "tab:blue", "-", "^"),
-    "dlpm_eps": ("DLPM-Eps", "tab:blue", "-", "^"),
+    "dlpm_eps_zero": ("DLPM (zero)", "tab:blue", "-", "^"),
+    "dlpm_eps": ("DLPM", "tab:blue", "-", "^"),
     "tedm_origin_zero": ("t-EDM (zero)", "tab:green", "-", "D"),
     "tedm_origin": ("t-EDM", "tab:green", "-", "D"),
     "gaussian_flow_linear": ("Linear Gaussian flow", "tab:purple", ":", "s"),
     "test_test": ("Test-test", "0.3", "--", None),
 }
+LEGEND_COLUMNS = (("dlpm_eps_zero", "tedm_origin_zero", "gaussian_flow_linear", "ddpm_v", "ddim_v"),
+                  ("dlpm_eps", "tedm_origin", "test_test"))
+
+
+def model_legends(figure, handles: dict) -> None:
+    for anchor, methods in zip((0.08, 0.62), LEGEND_COLUMNS):
+        selected = [handles[method] for method in methods if method in handles]
+        if selected:
+            figure.legend(handles=selected, loc="upper left", bbox_to_anchor=(anchor, -0.01),
+                          frameon=False, fontsize=9, borderaxespad=0)
+
+
+def tce_ylim(axis, curves: dict) -> None:
+    """Keep controls visible while limiting the influence of failing model curves."""
+    peaks = {name: float(np.max(np.asarray(values))) for name, values in curves.items()}
+    model_peaks = [value for name, value in peaks.items() if name != "test_test"]
+    controls = max((value for name, value in peaks.items() if name.endswith("_zero") or name == "test_test"), default=0)
+    upper = min(1.05 * max(model_peaks), 1.25 * float(np.median(model_peaks)))
+    upper = max(upper, 1.05 * controls)
+    axis.set_ylim(0, upper if upper > 0 else 1)
+    if max(model_peaks) > upper:
+        axis.text(0.98, 0.98, "High values clipped", transform=axis.transAxes, ha="right", va="top",
+                  fontsize=7, color="0.4", bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8})
 
 
 def _image_table(config: dict, result: dict, output: Path) -> list[Path]:
@@ -33,9 +56,6 @@ def _image_table(config: dict, result: dict, output: Path) -> list[Path]:
             row.append(f"{values['rare_recovery_pct']:.1f}")
         rows.append([*row, f"{values['label_tv_pct']:.1f}"])
 
-    imagenet = config.get("dataset", {}).get("name") == "imagenet_lt"
-    width_macro = "ImageNetTableWidth" if imagenet else "CIFARTableWidth"
-    table_label = "imagenet" if imagenet else "cifar"
     path = output / f"{config['run']['name']}__label_recovery__table.tex"
     tex_rows = "\n".join("    " + " & ".join(row) + r" \\" for row in rows)
     columns = "lrr" if report_recovery else "lr"
@@ -44,43 +64,45 @@ def _image_table(config: dict, result: dict, output: Path) -> list[Path]:
     caption = ("Rare recovery uses validated, quality-filtered rare labels relative to accepted real-test rare mass. "
                if report_recovery else "Rare recovery is omitted because the label evaluator failed its reliability checks. ")
     caption += "TV compares predicted class frequencies."
-    if summary.get("reference_prior") == "train":
-        caption += " Real-reference frequencies are weighted to the training class prior."
-    path.write_text(
-        f"\\providecommand{{\\{width_macro}}}{{\\linewidth}}\n\\begin{{table}}[t]\n  \\centering\n"
-        f"  \\resizebox{{\\{width_macro}}}{{!}}{{%\n  \\begin{{tabular}}{{{columns}}}\n    \\toprule\n"
+    provenance = result.get("source_metrics")
+    source_note = (f"% Evaluation artifact: {provenance['path']}\n% SHA256: {provenance['sha256']}\n"
+                   if provenance else "")
+    table = (
+        "\\providecommand{\\CIFARTableWidth}{\\linewidth}\n\\begin{table}[t]\n  \\centering\n"
+        f"  \\resizebox{{\\CIFARTableWidth}}{{!}}{{%\n  \\begin{{tabular}}{{{columns}}}\n    \\toprule\n"
         f"    {header} \\\\\n"
         f"    \\midrule\n    {reference} \\\\\n    \\midrule\n" + tex_rows + "\n    \\bottomrule\n  \\end{tabular}%\n  }\n"
         f"  \\caption{{{caption}}}\n"
-        f"  \\label{{tab:{table_label}-label-recovery}}\n\\end{{table}}\n",
-        encoding="utf-8",
+        "  \\label{tab:cifar-label-recovery}\n\\end{table}\n"
     )
+    path.write_text(source_note + table, encoding="utf-8")
     return [path]
 
 
 def _tabular_plots(config: dict, result: dict, output: Path) -> list[Path]:
-    probabilities = result["probabilities"]
-    quantiles = 1 - probabilities
+    quantiles = 1 - result["probabilities"]
     methods = result["methods"]
     paths = []
-    for key, ylabel, suffix in (
-        ("coordinate_tce", "Coordinate TCE", "coordinate_tce"),
-        ("maximum_event_tce", "Maximum-event TCE", "maximum_event_tce"),
+    for key, ylabel in (
+        ("coordinate_tce", "Coordinate TCE"),
+        ("maximum_event_tce", "Maximum-event TCE"),
     ):
         figure, axis = plt.subplots(figsize=(4.5, 4.05))
+        handles = {}
         for method, (label, color, linestyle, marker) in STYLES.items():
-            axis.plot(quantiles, methods[method][key], label=label, color=color, linestyle=linestyle,
-                      marker=marker, markevery=max(1, len(quantiles) // 5), markersize=7.5,
-                      markerfacecolor="none" if method.endswith("_zero") else color,
-                      markeredgecolor=color, markeredgewidth=1.2, linewidth=3, alpha=0.7)
+            handles[method], = axis.plot(
+                quantiles, methods[method][key], label=label, color=color, linestyle=linestyle,
+                marker=marker, markevery=max(1, len(quantiles) // 5), markersize=7.5,
+                markerfacecolor="none" if method.endswith("_zero") else color,
+                markeredgecolor=color, markeredgewidth=1.2, linewidth=3, alpha=0.7)
         axis.set(xscale="logit", xlabel="Reference quantile", ylabel=ylabel)
-        axis.set_ylim(bottom=0)
+        tce_ylim(axis, {name: values[key] for name, values in methods.items()})
         axis.tick_params(axis="x", labelrotation=45)
         plt.setp(axis.get_xticklabels(), ha="right")
         axis.grid(axis="y", alpha=0.2)
-        axis.legend(frameon=False, ncol=2, fontsize=9)
         figure.tight_layout()
-        path = output / f"{config['run']['name']}__{suffix}__curve.pdf"
+        model_legends(figure, handles)
+        path = output / f"{config['run']['name']}__{key}__curve.pdf"
         figure.savefig(path, bbox_inches="tight")
         plt.close(figure)
         paths.append(path)
@@ -117,13 +139,8 @@ def plot_dataset(config: dict, result: dict) -> list[Path]:
     methods = result["label_metrics"]["methods"] if image else result["methods"]
     missing = set(STYLES) - ({"test_test"} if image else set()) - set(methods)
     if missing:
-        raise ValueError(f"Evaluation lacks {sorted(missing)}; rerun make evaluate before make polish")
+        raise ValueError(f"Evaluation lacks {sorted(missing)}; rerun make evaluate before make figure")
     root = Path(__file__).resolve().parents[1]
-    output = root / ("_tables" if image else "_figures")
+    output = root / ("tables" if image else "figures")
     output.mkdir(parents=True, exist_ok=True)
-    if image:
-        paths = _image_table(config, result, output)
-        for old in ("__label_recovery__table.pdf", "__label_recovery__table.tex", "__class_frequency__plot.pdf"):
-            (root / "_figures" / f"{config['run']['name']}{old}").unlink(missing_ok=True)
-        return paths
-    return _tabular_plots(config, result, output)
+    return _image_table(config, result, output) if image else _tabular_plots(config, result, output)

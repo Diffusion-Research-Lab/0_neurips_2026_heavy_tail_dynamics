@@ -60,7 +60,7 @@ pilot:
   network:
     params: {}
   train:
-    n_epochs: 4
+    n_epochs: 64
     warmup_steps: 16
     early_stopping_patience: 4
     freq_logging: 2
@@ -87,7 +87,7 @@ train:
   device: cuda
   data_device: cpu
   batch_size: 256
-  n_epochs: 64
+  n_epochs: 720
   early_stopping_patience: 24
   lr: 0.0002
   num_workers: 0

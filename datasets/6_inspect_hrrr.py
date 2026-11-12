@@ -1,4 +1,4 @@
-"""Report exact zero vectors and the lower tail of raw 150-city precipitation norms."""
+"""Inspect the wet HRRR datasets in raw precipitation units."""
 
 import argparse
 import os
@@ -51,9 +51,7 @@ if __name__ == "__main__":
         "ASSET_DIR", Path(os.environ.get("WORK", ".")) / "0_neurips_2026_heavy_tail_dynamics_assets"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", nargs="?", type=Path, default=asset_dir / "datasets")
-    parser.add_argument("--nonzero", action="store_true", help="Inspect the new filtered datasets instead of the original files")
     args = parser.parse_args()
     torch.set_num_threads(4)
-    suffix = "_nonzero" if args.nonzero else ""
     for region in ("east", "west"):
-        inspect_dataset(args.root / f"hrrr_{region}_hourly_precip_150d{suffix}.pt")
+        inspect_dataset(args.root / f"hrrr_{region}_hourly_precip_150d_nonzero.pt")

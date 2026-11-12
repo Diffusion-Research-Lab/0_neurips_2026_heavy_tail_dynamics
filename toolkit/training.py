@@ -80,15 +80,6 @@ def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
-def class_prior_weights(labels: torch.Tensor, train_counts: torch.Tensor) -> torch.Tensor:
-    """Weight each holdout class to its training probability, with mean weight one."""
-    counts = torch.bincount(labels, minlength=len(train_counts))
-    if len(counts) != len(train_counts) or bool(((counts == 0) & (train_counts > 0)).any()):
-        raise ValueError("Prior-weighted holdout must cover every training class")
-    weights = train_counts.double()[labels] / counts[labels]
-    return weights * (len(labels) / weights.sum())
-
-
 def _load_data(config: dict[str, Any], dtype: torch.dtype, n_samples: int | None = None):
     dataset = config["dataset"]
     standardize = bool(dataset["split"].get("standardize", False))
@@ -103,14 +94,8 @@ def _load_data(config: dict[str, Any], dtype: torch.dtype, n_samples: int | None
     elif dataset["kind"] in {"tabular", "image"}:
         payload = torch.load(_dataset_path(config), map_location="cpu", weights_only=True, mmap=True)
         tensors = []
-        generator = torch.Generator().manual_seed(int(config["run"].get("seed", 0)))
         for key in ("train", "val", "test"):
             tensor = payload[key]
-            if key != "train" and dataset["split"].get("match_train_prior", False):
-                weights = class_prior_weights(payload[f"{key}_labels"], torch.bincount(payload["train_labels"]))
-                # Fixed resampling lets the shared unweighted trainer estimate the LT validation risk.
-                indices = torch.multinomial(weights, len(tensor), replacement=True, generator=generator)
-                tensor = tensor[indices]
             is_uint8 = tensor.dtype == torch.uint8
             tensor = tensor.to(dtype=loader_dtype)
             if dataset["kind"] == "image" and is_uint8:
@@ -150,7 +135,7 @@ def _build_network(config: dict[str, Any], sample_shape: tuple[int, ...], pilot:
         params.update(copy.deepcopy(config["pilot"].get("network", {}).get("params", {})))
     name = config["network"]["name"]
     if name == "mlp":
-        params.setdefault("dim", int(torch.tensor(sample_shape).prod()))
+        params.setdefault("dim", math.prod(sample_shape))
         return MLPModel(**{**MLP_PARAMS, **params})
     if name == "transformer":
         params.setdefault("sample_size", tuple(sample_shape[-2:]))
@@ -168,16 +153,8 @@ def _build_model(model_name: str, net, sample_shape, dtype, device, params):
                                       **copy.deepcopy(params))
 
 
-def _train_params(config: dict[str, Any], pilot: bool, updates: dict[str, Any]):
-    params = copy.deepcopy(config["train"])
-    if pilot:
-        params.update(copy.deepcopy(config["pilot"].get("train", {})))
-    params.update(updates)
-    return params
-
-
 def run_pilot(config_path: str | Path, model_name: str) -> Path:
-    """Fit each candidate once, then select one setting by mean validation loss."""
+    """Select a candidate by its mean validation loss across seeded trials."""
     config = load_config(config_path)
     if model_name not in config["models"]:
         raise ValueError(f"Model {model_name!r} is not enabled for {config['run']['name']}")
@@ -230,7 +207,7 @@ def run_pilot(config_path: str | Path, model_name: str) -> Path:
             model_params = {**config["models"][model_name].get("params", {}),
                             **config["pilot"].get("model", {}).get("params", {}), **updates["model"]}
             model = _build_model(model_name, net, shape, dtype, device, model_params)
-            train_params = _train_params(config, pilot=True, updates=updates["train"])
+            train_params = copy.deepcopy({**config["train"], **config["pilot"].get("train", {}), **updates["train"]})
             _, diagnostics = train(model, target_data=x_train, validation_data=x_validation,
                                    restore_best=True, **train_params)
             loss = float(diagnostics["stats"]["best_validation_loss"])
@@ -357,7 +334,7 @@ def run_training(config_path: str | Path, model_name: str) -> Path:
     model_params = selected["model_params"]
     model = _build_model(model_name, net, shape, dtype, device, model_params)
 
-    train_params = _train_params(config, pilot=False, updates=selected["train_updates"])
+    train_params = copy.deepcopy({**config["train"], **selected["train_updates"]})
     train_params["ckpt_dir"] = str(output_dir / "checkpoints")
     model, diagnostics = train(model, target_data=x_train, validation_data=x_validation,
                                restore_best=True, **train_params)
@@ -397,7 +374,6 @@ def run_training(config_path: str | Path, model_name: str) -> Path:
         "model_name": model_name,
         "model_params": model_params,
         "sample_shape": shape,
-        "data_scale": float(x_train.abs().median()),
         "model_state": {name: value.detach().cpu() for name, value in net.state_dict().items()},
         "normalization": normalization,
         "diagnostics": diagnostics,

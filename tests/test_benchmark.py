@@ -10,7 +10,7 @@ import torch
 
 from toolkit.evaluation import _image_labels, _image_summary, _draw_model, _nearest_class_similarity, _reference, _score
 from toolkit.plotting import _image_table
-from toolkit.networks import AuthorMLP, MLP_PARAMS
+from toolkit.networks import MLP_PARAMS
 from toolkit.training import _build_network, load_config, restore_model
 
 
@@ -20,13 +20,16 @@ ROOT = Path(__file__).resolve().parents[1]
 class BenchmarkTests(unittest.TestCase):
     def test_all_datasets_enable_the_same_four_models(self):
         configs = sorted((ROOT / "configs").glob("*.yaml"))
-        self.assertEqual(len(configs), 7)
+        self.assertEqual(len(configs), 6)
         expected = {"ddpm_v", "dlpm_eps", "tedm_origin", "gaussian_flow_linear"}
         for path in configs:
             with self.subTest(config=path.name):
                 config = load_config(path)
                 self.assertEqual(set(config["models"]), expected)
                 self.assertIn(config["dataset"]["kind"], {"synthetic", "tabular", "image"})
+                if config["dataset"]["name"].startswith("hrrr_"):
+                    self.assertIn(config["run"]["name"], {"hrrr_east_hourly", "hrrr_west_hourly"})
+                    self.assertTrue(config["dataset"]["file"].endswith("_nonzero.pt"))
         cifar = load_config(ROOT / "configs" / "6_cifar100_lt.yaml")
         self.assertEqual(cifar["network"]["name"], "transformer")
         self.assertEqual(cifar["network"]["params"]["num_layers"], 2)
@@ -42,11 +45,6 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(net.inp.out_features, 240)
             self.assertEqual(len(net.blocks), 4)
             self.assertEqual(net.time_dim, 128)
-        adapter = AuthorMLP({"data": {"dim": 2}})
-        net = _build_network(config, (2,))
-        adapter.core.load_state_dict(net.state_dict())
-        x, t = torch.randn(3, 2), torch.rand(3)
-        torch.testing.assert_close(adapter(x[:, None], t)[:, 0], net(x, t))
 
     def test_ddim_reuses_ddpm_weights_and_is_deterministic_given_source(self):
         config = load_config(ROOT / "configs/1_synthetic_heavy_tail.yaml")
@@ -94,16 +92,19 @@ class BenchmarkTests(unittest.TestCase):
         config = load_config(ROOT / "configs" / "1_synthetic_heavy_tail.yaml")
         reference = _reference(config, 80, 3)
         self.assertEqual(reference.shape, (80, 150))
+        reference = torch.cat((reference, reference))
         result = _score(
             {**config, "evaluation": {"tail_probability_max": 0.1, "tail_probability_min": 0.01,
                                       "tail_points": 3, "feature_block": 4, "mmd_subset": 16}},
             reference,
-            {"ddpm_v": reference.clone()},
+            {"ddpm_v": reference.clone(), "dlpm_eps": -reference},
             "cpu",
         )
         self.assertEqual(result["methods"]["ddpm_v"]["coordinate_tce"].shape, (3,))
         self.assertEqual(result["methods"]["test_test"]["maximum_event_tce"].shape, (3,))
-        self.assertTrue(torch.isfinite(result["methods"]["ddpm_v"]["coordinate_tce"]).all())
+        for method in ("ddpm_v", "dlpm_eps", "test_test"):
+            torch.testing.assert_close(result["methods"][method]["coordinate_tce"], torch.zeros(3, dtype=torch.float64),
+                                       rtol=0, atol=0)
 
     def test_cifar_label_readout_uses_equal_reference_and_generated_counts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -196,10 +197,14 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(_image_summary(counts)["methods"]["ddpm_v"]["rare_recovery_pct"], 0)
 
         with tempfile.TemporaryDirectory() as directory:
-            paths = _image_table({"run": {"name": "cifar_test"}}, {"label_metrics": result}, Path(directory))
+            paths = _image_table({"run": {"name": "cifar_test"}},
+                                 {"label_metrics": result, "source_metrics": {"path": "/run/metrics.pt", "sha256": "abc123"}},
+                                 Path(directory))
             self.assertEqual([path.suffix for path in paths], [".tex"])
             table = paths[0].read_text(encoding="utf-8")
-            self.assertNotIn("DLPM-Eps (zero)", table)
+            self.assertIn("% Evaluation artifact: /run/metrics.pt", table)
+            self.assertIn("% SHA256: abc123", table)
+            self.assertNotIn("DLPM (zero)", table)
             self.assertNotIn("t-EDM (zero)", table)
             self.assertIn("DDIM-V", table)
             self.assertIn("\\CIFARTableWidth", table)

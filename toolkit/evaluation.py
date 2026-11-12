@@ -4,7 +4,6 @@ import argparse
 from functools import partial
 import json
 import logging
-import shutil
 from pathlib import Path
 
 import torch
@@ -13,8 +12,9 @@ from gendynamics.metrics import (maximum_event, mmd_rbf, mmd_reference_gamma, ta
                                  tail_coverage_curve, tail_coverage_reference)
 
 from .artifacts import _sha256
+from .plotting import plot_dataset
 from .runtime import set_seed
-from .training import _dataset_path, _write_json, benchmark_root, class_prior_weights, load_config, restore_model
+from .training import _dataset_path, _write_json, benchmark_root, load_config, restore_model
 from .vendor import check_tedm
 
 
@@ -86,9 +86,8 @@ def _draw_model(config, model_name: str, count: int, seed: int, batch_size: int,
 
     model = restore_model(checkpoint, device=device, **({"sampler": "ddim"} if model_name == "ddim_v" else {}))
     if model_name in ZERO_METHODS:
-        with torch.no_grad():
-            for parameter in model._net.parameters():
-                parameter.zero_()
+        for parameter in model._net.parameters():
+            parameter.zero_()
     set_seed(seed)
     batches = []
     for start in range(0, count, batch_size):
@@ -125,7 +124,7 @@ def _test_test_metrics(reference: torch.Tensor, probabilities: torch.Tensor, fea
     coordinate_cache = tail_coverage_reference(first, probabilities, feature_block=feature_block,
                                                absolute=absolute)
     event_cache = tail_coverage_reference(maximum_event(first, absolute=absolute), probabilities)
-    coordinate = tail_coverage_curve(second, coordinate_cache, mode="log")
+    coordinate = tail_coverage_curve(second, coordinate_cache, mode="log", absolute=absolute)
     event = tail_coverage_curve(maximum_event(second, absolute=absolute), event_cache, mode="log")
     subset = min(mmd_subset, half)
     return {"coordinate_tce": coordinate.cpu(), "maximum_event_tce": event.cpu(),
@@ -150,7 +149,7 @@ def _score(config, reference: torch.Tensor, samples: dict[str, torch.Tensor], de
     for name, generated in samples.items():
         generated_device = generated.to(device)
         results["methods"][name] = {
-            "coordinate_tce": tail_coverage_curve(generated_device, coordinate_cache, mode="log").cpu(),
+            "coordinate_tce": tail_coverage_curve(generated_device, coordinate_cache, mode="log", absolute=absolute).cpu(),
             "maximum_event_tce": tail_coverage_curve(
                 maximum_event(generated_device, absolute=absolute), event_cache, mode="log").cpu(),
             "mmd2": mmd_rbf(reference_device[:subset], generated_device[:subset], gamma=gamma),
@@ -228,7 +227,7 @@ def _cifar_probe(config, payload, device):
         for epoch in range(epochs):
             probe.train()
             indices = torch.randperm(len(images), generator=order)
-            for start in range(0, len(indices), int(config["evaluation"]["classifier_batch_size"])):
+            for start in range(0, len(indices), batch_size):
                 batch_ids = indices[start:start + batch_size]
                 batch = images[batch_ids].to(device).float() / 255
                 batch = torch.nn.functional.pad(batch, (4, 4, 4, 4), mode="reflect")
@@ -269,64 +268,16 @@ def _cifar_probe(config, payload, device):
     return probe.eval(), preprocess
 
 
-class _ImageNetLabelProbe(torch.nn.Module):
-    def __init__(self):
-        super().__init__()
-        from torchvision.models import resnet50, ResNet50_Weights
-
-        network = resnet50(weights=ResNet50_Weights.IMAGENET1K_V2)
-        self.features = torch.nn.Sequential(*list(network.children())[:-1])
-        self.classifier = network.fc
-
-    def forward(self, images, return_features=False):
-        features = self.features(images).flatten(1)
-        logits = self.classifier(features)
-        return (logits, features) if return_features else logits
-
-
-def _imagenet_class_ids(wnids):
-    if len(wnids) != 1000 or len(set(wnids)) != 1000:
-        raise ValueError("ImageNet evaluator needs 1,000 distinct synsets in LT label order")
-    # Torchvision's ImageNet outputs follow lexicographically sorted synset folders.
-    return torch.tensor(sorted(range(1000), key=wnids.__getitem__), dtype=torch.long)
-
-
-def _imagenet_probe(device):
-    from torchvision.models import ResNet50_Weights
-
-    transform = ResNet50_Weights.IMAGENET1K_V2.transforms()
-
-    def preprocess(images, source):
-        is_uint8 = images.dtype == torch.uint8
-        images = images.to(device).float()
-        if is_uint8:
-            images = images / 255
-        elif source == "generated":
-            images = (images + 1) / 2
-        return transform(images.clamp(0, 1))
-
-    return _ImageNetLabelProbe().to(device).eval(), preprocess
-
-
 def _image_labels(config, samples, device: str, reference_count: int | None = None) -> dict:
     payload = torch.load(_dataset_path(config), map_location="cpu", weights_only=True, mmap=True)
     test_images = payload["test"][:reference_count]
     test_labels = payload["test_labels"][:reference_count]
     set_seed(int(config["run"]["seed"]) + 700_000)
-    imagenet = config["dataset"].get("name") == "imagenet_lt"
-    if imagenet:
-        class_ids = _imagenet_class_ids(payload["class_wnids"])
-        probe, preprocess = _imagenet_probe(device)
-        bank_images, bank_labels = payload["val"], payload["val_labels"]
-        calibration_images, calibration_labels = payload["classifier_calibration"], payload["classifier_calibration_labels"]
-        validation_images, validation_labels = payload["classifier_validation"], payload["classifier_validation_labels"]
-    else:
-        class_ids = torch.arange(100)
-        probe, preprocess = _cifar_probe(config, payload, device)
-        bank_images, bank_labels = payload["classifier_train"], payload["classifier_train_labels"]
-        calibration_images, calibration_labels = payload["classifier_calibration"][1::2], payload["classifier_calibration_labels"][1::2]
-        validation_images, validation_labels = payload["classifier_calibration"][::2], payload["classifier_calibration_labels"][::2]
-    num_classes = len(class_ids)
+    probe, preprocess = _cifar_probe(config, payload, device)
+    bank_images, bank_labels = payload["classifier_train"], payload["classifier_train_labels"]
+    calibration_images, calibration_labels = payload["classifier_calibration"][1::2], payload["classifier_calibration_labels"][1::2]
+    validation_images, validation_labels = payload["classifier_calibration"][::2], payload["classifier_calibration_labels"][::2]
+    num_classes = 100
 
     def classify(images, source="reference"):
         predicted, confidence, features = [], [], []
@@ -336,7 +287,7 @@ def _image_labels(config, samples, device: str, reference_count: int | None = No
                 batch = preprocess(images[start:start + batch_size], source)
                 logits, embedding = probe(batch, return_features=True)
                 probability, index = logits.softmax(dim=1).max(dim=1)
-                predicted.append(class_ids[index.cpu()])
+                predicted.append(index.cpu())
                 confidence.append(probability.cpu())
                 features.append(torch.nn.functional.normalize(embedding.float(), dim=1).cpu())
         return torch.cat(predicted), torch.cat(confidence), torch.cat(features)
@@ -345,7 +296,7 @@ def _image_labels(config, samples, device: str, reference_count: int | None = No
     n_rare = int(config["evaluation"].get("n_rare_classes", 20))
     if not 0 < n_rare < num_classes:
         raise ValueError("n_rare_classes must be between 1 and the number of classes minus one")
-    rare_classes = sorted(class_ids.tolist(), key=lambda cls: (int(train_counts[cls]), cls))[:n_rare]
+    rare_classes = sorted(range(num_classes), key=lambda cls: (int(train_counts[cls]), cls))[:n_rare]
     rare_classes = torch.tensor(rare_classes, dtype=torch.long)
     rare_train = torch.isin(bank_labels, rare_classes)
     bank_features = classify(bank_images[rare_train], source="raw")[2]
@@ -375,7 +326,7 @@ def _image_labels(config, samples, device: str, reference_count: int | None = No
     def rare_precision(predicted, truth, accepted):
         if not accepted.any():
             return 0.0
-        weights = class_prior_weights(truth, train_counts) if imagenet else train_counts[truth].float()
+        weights = train_counts[truth].float()
         return float(weights[accepted & (predicted == truth)].sum() / weights[accepted].sum())
 
     initial_cutoff = confidence_cutoff
@@ -393,14 +344,10 @@ def _image_labels(config, samples, device: str, reference_count: int | None = No
     reference_predictions, reference_confidence, reference_features = classify(test_images)
     rare_mask = torch.isin(test_labels, rare_classes)
     reference_accepted = accepted_rare(reference_predictions, reference_confidence, reference_features)
-    prior = config["evaluation"].get("reference_prior", "empirical")
-    if prior not in {"empirical", "train"}:
-        raise ValueError(f"Unknown reference class prior: {prior}")
-    weights = class_prior_weights(test_labels, train_counts) if prior == "train" else torch.ones(len(test_labels), dtype=torch.float64)
     result = {
-        "reference": torch.bincount(reference_predictions, weights=weights, minlength=num_classes),
-        "reference_true": torch.bincount(test_labels, weights=weights, minlength=num_classes),
-        "reference_prior": prior,
+        "reference": torch.bincount(reference_predictions, minlength=num_classes),
+        "reference_true": torch.bincount(test_labels, minlength=num_classes),
+        "reference_prior": "empirical",
         "n_reference": len(test_labels),
         "rare_classes": rare_classes,
         "probe_correct": int((reference_predictions == test_labels).sum()),
@@ -409,7 +356,7 @@ def _image_labels(config, samples, device: str, reference_count: int | None = No
         "confidence_cutoff": confidence_cutoff,
         "calibration_precision": validation_precision,
         "reference_accepted_count": int(reference_accepted.sum()),
-        "accepted_rare": {"reference": torch.bincount(reference_predictions[reference_accepted], weights=weights[reference_accepted], minlength=num_classes)},
+        "accepted_rare": {"reference": torch.bincount(reference_predictions[reference_accepted], minlength=num_classes)},
     }
     for name, images in samples:
         predicted, confidence, features = classify(images, source="generated")
@@ -482,10 +429,7 @@ def evaluate(config_path: str | Path) -> Path:
     if image_dataset:
         payload = torch.load(_dataset_path(config), map_location="cpu", weights_only=True, mmap=True)
         n_reference = len(payload["test"])
-        count = int(config["evaluation"]["n_samples"])
-        if config["dataset"]["name"] == "cifar100_lt":
-            count = min(count, n_reference)
-            n_reference = count
+        count = n_reference = min(int(config["evaluation"]["n_samples"]), n_reference)
         del payload
         samples = ((name, _draw_model(config, name, count, seeds[name.removesuffix("_zero")],
                                       int(config["evaluation"]["batch_size"]), device, endpoint_dir / f"{name}.pt"))
@@ -529,15 +473,7 @@ def evaluate(config_path: str | Path) -> Path:
     return result_path
 
 
-def _figure(config_path: Path) -> list[Path]:
-    config = load_config(config_path)
-    result_path = benchmark_root(config) / "evaluation" / "metrics.pt"
-    result = torch.load(result_path, map_location="cpu", weights_only=True)
-    from .plotting import plot_dataset
-    return plot_dataset(config, result)
-
-
-def figures(config_paths: list[Path]) -> list[Path]:
+def figures(config_paths: list[Path], learning_config: Path | None = None) -> list[Path]:
     root = Path(__file__).resolve().parents[1]
     figure_dir = root / "figures"
     table_dir = root / "tables"
@@ -545,17 +481,23 @@ def figures(config_paths: list[Path]) -> list[Path]:
     table_dir.mkdir(exist_ok=True)
     paths = []
     for config_path in config_paths:
-        sources = _figure(config_path)
-        for source in sources:
-            destination = table_dir if source.suffix == ".tex" else figure_dir
-            target = destination / source.name
-            shutil.copy2(source, target)
-            paths.append(target)
-        if any(source.suffix == ".tex" for source in sources):
-            name = load_config(config_path)["run"]["name"]
-            for obsolete in (f"{name}__label_recovery__table.pdf", f"{name}__class_frequency__plot.pdf",
-                             f"{name}__label_recovery__table.tex"):
-                (figure_dir / obsolete).unlink(missing_ok=True)
+        config = load_config(config_path)
+        result_path = benchmark_root(config) / "evaluation" / "metrics.pt"
+        if not result_path.is_file():
+            LOGGER.warning("skip unfinished evaluation | %s", result_path)
+            continue
+        result = torch.load(result_path, map_location="cpu", weights_only=True)
+        result["source_metrics"] = {"path": str(result_path.resolve()), "sha256": _sha256(result_path)}
+        paths.extend(plot_dataset(config, result))
+    if learning_config is not None:
+        from .learning_curves import figure
+
+        curve_path = figure(load_config(learning_config), figure_dir, skip_incomplete=True)
+        if curve_path is not None:
+            paths.append(curve_path)
+    if not paths:
+        LOGGER.warning("No completed results to render yet")
+        return []
     LOGGER.info("figures and tables ready | %s, %s", figure_dir, table_dir)
     return paths
 
@@ -564,6 +506,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("check", "evaluate", "figure"))
     parser.add_argument("configs", nargs="+", type=Path)
+    parser.add_argument("--learning-config", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s", datefmt="%H:%M:%S")
     if args.stage == "check":
@@ -573,4 +516,4 @@ if __name__ == "__main__":
         for config_path in args.configs:
             evaluate(config_path)
     else:
-        figures(args.configs)
+        figures(args.configs, args.learning_config)

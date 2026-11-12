@@ -14,9 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LaunchTests(unittest.TestCase):
-    def launch(self, *options):
+    def launch(self, *options, target="additionals"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            (root / "configs").symlink_to(ROOT / "configs", target_is_directory=True)
             binary_dir = root / "venv/bin"
             binary_dir.mkdir(parents=True)
             (binary_dir / "python").symlink_to(sys.executable)
@@ -25,8 +26,8 @@ class LaunchTests(unittest.TestCase):
             scheduler = root / "sbatch"
             scheduler.write_text('#!/bin/bash\nprintf "%s\\n" "$*"\n')
             scheduler.chmod(0o700)
-            command = ["make", "-s", "-f", str(ROOT / "Makefile"), "learning-curves",
-                       f"VENV={root / 'venv'}", f"ADDITIONAL_SBATCH={scheduler}",
+            command = ["make", "-s", "-f", str(ROOT / "Makefile"), target,
+                       f"VENV={root / 'venv'}", f"SBATCH={scheduler}",
                        f"LEARNING_CONFIG={ROOT / 'configs/additional/learning_curves.yaml'}", *options]
             return subprocess.run(command, cwd=root, env={**os.environ, "BASH_ENV": str(shell_init)},
                                   capture_output=True, text=True)
@@ -37,10 +38,12 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("Loading requirement", result.stderr)
         self.assertNotIn("Loading", result.stdout)
         commands = [shlex.split(line) for line in result.stdout.splitlines()]
+        self.assertEqual(len(commands), 11)
+        self.assertIn("toolkit.shariatan_et_al", commands[-1])
         pairs = [(int(args[args.index("--dimensions") + 1]), int(args[args.index("--seeds") + 1]))
-                 for args in commands]
-        self.assertEqual(pairs, list(itertools.product((5, 30, 50), range(5))))
-        self.assertTrue(all("--time=04:00:00" in args for args in commands))
+                 for args in commands[:-1]]
+        self.assertEqual(pairs, list(itertools.product((1, 150), range(5))))
+        self.assertTrue(all("--time=02:00:00" in args for args in commands))
 
     def test_malformed_pairs_fail_before_any_job_submission(self):
         result = self.launch("RUN_PYTHON=printf Loading")
@@ -48,15 +51,35 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("Invalid learning-curve dimension/seed list", result.stderr)
         self.assertEqual(result.stdout, "")
 
-    def test_figure_aliases_include_learning_curve_rendering_once(self):
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(["make", "-s", "-f", str(ROOT / "Makefile"), "figure", "figures",
-                                     "RUN_PYTHON=echo"], cwd=directory, capture_output=True, text=True)
+    def test_training_and_evaluation_submit_the_expected_jobs_and_limits(self):
+        cases = (("synth", 2, "toolkit.training", "01:00:00"),
+                 ("real", 4, "toolkit.training", "01:00:00"),
+                 ("evaluate", 6, "toolkit.evaluation", "02:00:00"))
+        for target, count, module, limit in cases:
+            with self.subTest(target=target):
+                result = self.launch("RUN_PYTHON=true", target=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [shlex.split(line) for line in result.stdout.splitlines()]
+                self.assertEqual(len(commands), count)
+                self.assertTrue(all(f"--time={limit}" in args for args in commands))
+                self.assertTrue(all(module in args for args in commands))
+
+    def test_failed_evaluation_preflight_prevents_all_submissions(self):
+        result = self.launch("RUN_PYTHON=false", target="evaluate")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_one_figure_command_includes_main_results_and_learning_curves(self):
+        result = subprocess.run(["make", "-s", "figure", "RUN_PYTHON=echo"],
+                                cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         commands = result.stdout.splitlines()
-        self.assertEqual(len(commands), 2)
+        self.assertEqual(len(commands), 1)
         self.assertIn("-m toolkit.evaluation figure", commands[0])
-        self.assertIn("-m toolkit.learning_curves figure", commands[1])
+        args = shlex.split(commands[0])
+        index = args.index("--learning-config")
+        self.assertEqual(sum(arg.endswith(".yaml") for arg in args[:index]), 6)
+        self.assertEqual(args[index + 1], "configs/additional/learning_curves.yaml")
 
     def test_install_prepares_all_backends_after_all_package_installs(self):
         result = subprocess.run(["make", "-n", "-f", str(ROOT / "Makefile"), "install"],
