@@ -82,7 +82,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(args[index + 1], "configs/additional/learning_curves.yaml")
 
     def test_install_prepares_all_backends_after_all_package_installs(self):
-        result = subprocess.run(["make", "-n", "-f", str(ROOT / "Makefile"), "install"],
+        result = subprocess.run(["make", "-n", "-f", str(ROOT / "Makefile"), "install-jz"],
                                 cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('.[dev,data,reproduction]', result.stdout)

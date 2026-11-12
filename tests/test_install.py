@@ -39,7 +39,7 @@ class InstallTests(unittest.TestCase):
             calls = root / "calls.jsonl"
             recorder.write_text(f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
             recorder.chmod(0o700)
-            result = subprocess.run(["make", "-s", "install", f"VENV={venv}", f"PYTHON={recorder}"], cwd=ROOT,
+            result = subprocess.run(["make", "-s", "install-jz", f"VENV={venv}", f"PYTHON={recorder}"], cwd=ROOT,
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((venv / "bin/python").is_file())
@@ -63,16 +63,35 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), str(venv / "bin/python"))
 
+    def test_local_install_needs_no_module_command_or_vendor_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            calls = root / "calls.jsonl"
+            recorder = root / "python"
+            recorder.write_text(f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+            recorder.chmod(0o700)
+            shell_init = root / "shell-init.sh"
+            shell_init.write_text("module() { return 99; }\n")
+            venv = root / "local-venv"
+            result = subprocess.run(["make", "-s", "install", f"VENV={venv}",
+                                     f"LOCAL_PYTHON={recorder}", f"PYTHON={recorder}"], cwd=ROOT,
+                                    env={**os.environ, "BASH_ENV": str(shell_init)}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                             [["-m", "venv", str(venv)], ["-m", "pip", "install", "-e", "."]])
+
     def test_install_refuses_to_use_a_non_venv_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             marker = root / "checkpoint.pt"
             marker.write_bytes(b"keep")
-            result = subprocess.run(["make", "-s", "install", f"VENV={root}"], cwd=ROOT,
-                                    env=self.environment(root), capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Refusing to use a non-venv directory", result.stderr)
-            self.assertEqual(marker.read_bytes(), b"keep")
+            for target in ("install", "install-jz"):
+                with self.subTest(target=target):
+                    result = subprocess.run(["make", "-s", target, f"VENV={root}"], cwd=ROOT,
+                                            env=self.environment(root), capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Refusing to use a non-venv directory", result.stderr)
+                    self.assertEqual(marker.read_bytes(), b"keep")
 
 
 if __name__ == "__main__":

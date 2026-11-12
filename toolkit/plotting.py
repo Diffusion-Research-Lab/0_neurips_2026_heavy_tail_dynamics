@@ -20,6 +20,39 @@ LEGEND_COLUMNS = (("dlpm_eps_zero", "tedm_origin_zero", "gaussian_flow_linear", 
                   ("dlpm_eps", "tedm_origin", "test_test"))
 
 
+def plot_example(samples: dict, output: Path) -> None:
+    figure = plt.figure(figsize=(11, 6), layout="constrained")
+    grid = figure.add_gridspec(2, 4)
+    arrays = {name: values.detach().cpu().numpy() for name, values in samples.items()}
+    limit = float(np.quantile(np.abs(arrays["Reference"]), 0.985))
+    colors = {"Reference": "black", "DDPM-V": "tab:orange", "DLPM": "tab:blue",
+              "DLPM (zero)": "tab:purple", "Test-test": "0.6"}
+    for column, name in enumerate(("Reference", "DDPM-V", "DLPM", "DLPM (zero)")):
+        values = arrays[name]
+        axis = figure.add_subplot(grid[0, column])
+        axis.scatter(*values[:1500].T, s=3, alpha=0.35, color=colors[name], rasterized=True)
+        outside = (np.abs(values).max(axis=1) > limit).mean()
+        axis.set(title=f"{name}\n{100 * outside:.1f}% outside view", xlim=(-limit, limit), ylim=(-limit, limit),
+                 xlabel="$x_1$", aspect="equal")
+        if column == 0:
+            axis.set_ylabel("$x_2$")
+    axis = figure.add_subplot(grid[1, :])
+    reference_max = np.abs(arrays["Reference"]).max(axis=1)
+    thresholds = np.geomspace(np.quantile(reference_max, 0.5), np.quantile(reference_max, 0.995), 100)
+    for name, values in arrays.items():
+        maxima = np.sort(np.abs(values).max(axis=1))
+        survival = (len(maxima) - np.searchsorted(maxima, thresholds, side="right")) / len(maxima)
+        axis.loglog(thresholds, np.where(survival > 0, survival, np.nan), label=name, color=colors[name],
+                    linestyle="--" if name in {"DLPM (zero)", "Test-test"} else "-")
+    axis.axhline(1 / len(reference_max), color="0.7", linestyle=":", linewidth=1)
+    axis.set(xlabel=r"Threshold $r$", ylabel=r"$P(\max_j |X_j| > r)$", ylim=(0.5 / len(reference_max), 1))
+    axis.grid(alpha=0.2)
+    axis.legend(ncol=5, fontsize=9)
+    figure.suptitle("Inspect both structure and tail mass; dotted line: one evaluation sample")
+    figure.savefig(output, dpi=160)
+    plt.close(figure)
+
+
 def model_legends(figure, handles: dict) -> None:
     for anchor, methods in zip((0.08, 0.62), LEGEND_COLUMNS):
         selected = [handles[method] for method in methods if method in handles]

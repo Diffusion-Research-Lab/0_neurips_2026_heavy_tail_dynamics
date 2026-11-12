@@ -3,6 +3,7 @@ include README.md
 include Makefile
 include pyproject.toml
 include job.slurm
+include example.py
 
 recursive-include configs *.yml *.yaml
 recursive-include datasets *.py
