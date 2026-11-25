@@ -9,13 +9,6 @@ Camera-ready code for [**Do Heavy Tails Help Diffusion? On the Subtle Trade-off 
 Requires Python 3.10+ and Git. From a cloned checkout:
 
 ```bash
-make install                 # Create a virtual environment and install dependencies
-make example
-```
-
-Without Make, the equivalent commands are:
-
-```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 .venv/bin/python example.py
@@ -31,10 +24,10 @@ Default settings are 2,048 training samples, 128 epochs (1,024 updates per train
 
 ## Complete paper benchmark
 
-Full reproduction requires a CUDA GPU, the real datasets, and the DLPM/t-EDM source dependencies. Synthetic evaluation uses five million reference and generated samples per method, with substantially larger memory requirements than the example. The supplied launcher targets Jean Zay/Slurm; `make install-jz` retains its module-based installation. It installs the `[dev,data,reproduction]` extras, fetches the third-party sources, and checks the backends. Override `JZ_MODULE`, `SBATCH`, `VENV`, and `ASSET_DIR` for your allocation/environment; the defaults use the authors' Jean Zay setup.
+Full reproduction requires a CUDA GPU, the real datasets, and the DLPM/t-EDM source dependencies. Synthetic evaluation uses five million reference and generated samples per method, with substantially larger memory requirements than the example. The supplied launcher targets Jean Zay/Slurm; `make install` uses the PyTorch module and an environment under `$SCRATCH`. It installs the `[dev,data,reproduction]` extras, fetches the third-party sources, and checks the backends. Use `make reinstall` to rebuild a damaged environment. Override `JZ_MODULE`, `SBATCH`, `VENV`, and `ASSET_DIR` for your allocation/environment; the defaults use the authors' Jean Zay setup.
 
 ```bash
-make install-jz
+make install
 make dataset
 make synth real additionals
 # Wait for the training and additional-experiment Slurm jobs to finish.

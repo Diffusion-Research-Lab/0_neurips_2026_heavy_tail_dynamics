@@ -7,9 +7,8 @@ JZ_MODULE ?= pytorch-gpu/py3/2.8.0
 PROJECT_ID := 0_neurips_2026_heavy_tail_dynamics
 ASSET_DIR ?= $(if $(WORK),$(WORK)/$(PROJECT_ID)_assets,$(CURDIR)/.assets)
 JEANZAY_DATA ?= $(if $(WORK),$(WORK)/jz_datasets,$(CURDIR)/.jz_datasets)
-VENV ?= $(if $(WORK),$(WORK)/$(PROJECT_ID)_runtime/venv,$(CURDIR)/.venv)
+VENV ?= $(if $(SCRATCH),$(SCRATCH)/$(PROJECT_ID)_runtime/venv,$(CURDIR)/.venv)
 PYTHON := $(VENV)/bin/python
-LOCAL_PYTHON ?= python3
 RUN_PYTHON = module load "$(JZ_MODULE)" >&2 && "$(PYTHON)"
 export JZ_MODULE ASSET_DIR JEANZAY_DATA VENV
 
@@ -24,28 +23,27 @@ LEARNING_CONFIG ?= configs/additional/learning_curves.yaml
 REMOTE_HOST ?= jz
 REMOTE_BASE ?= /lustre/fswork/projects/rech/jcx/uor49lv/src/Diffusion-Research-Lab
 
-.PHONY: install install-jz example dataset synth real evaluate figure send additionals
+.PHONY: install install-jz reinstall example dataset synth real evaluate figure send additionals
 
-install:
-	if [[ -e "$(VENV)" && ! -f "$(VENV)/pyvenv.cfg" ]]; then
-		printf 'Refusing to use a non-venv directory: %s\n' "$(VENV)" >&2; exit 1
-	fi
-	"$(LOCAL_PYTHON)" -m venv "$(VENV)"
-	"$(PYTHON)" -m pip install -e .
+reinstall: VENV_FLAGS := --clear
+reinstall: install
+
+install-jz: install
 
 example:
 	"$(PYTHON)" example.py
 
-install-jz:
-	if [[ -e "$(VENV)" && ! -f "$(VENV)/pyvenv.cfg" ]]; then
+install:
+	if [[ -z "$(VENV)" || -L "$(VENV)" || ( -e "$(VENV)" && ! -f "$(VENV)/pyvenv.cfg" &&
+	      "$(VENV)" != "$(SCRATCH)/$(PROJECT_ID)_runtime/venv" && "$(VENV)" != "$(CURDIR)/.venv" ) ]]; then
 		printf 'Refusing to use a non-venv directory: %s\n' "$(VENV)" >&2; exit 1
 	fi
 	module purge || true
 	conda deactivate 2>/dev/null || true
 	module load "$(JZ_MODULE)"
-	python -m venv --system-site-packages "$(VENV)"
-	"$(PYTHON)" -m pip install --upgrade "pip<25.1"
-	"$(PYTHON)" -m pip install --upgrade -e ".[dev,data,reproduction]"
+	python -m venv --system-site-packages $(VENV_FLAGS) "$(VENV)"
+	source "$(VENV)/bin/activate"
+	"$(PYTHON)" -m pip install -e ".[dev,data,reproduction]"
 	"$(PYTHON)" -m toolkit.check_install
 	"$(PYTHON)" -m toolkit.vendor all
 	"$(PYTHON)" -m flake8 --ignore E501 toolkit datasets tests

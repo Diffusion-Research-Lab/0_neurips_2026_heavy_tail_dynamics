@@ -9,7 +9,7 @@ set -euo pipefail
 
 PROJECT_ROOT="${SLURM_SUBMIT_DIR:-$PWD}"
 PROJECT_ID=0_neurips_2026_heavy_tail_dynamics
-VENV="${VENV:-${WORK}/${PROJECT_ID}_runtime/venv}"
+VENV="${VENV:-${SCRATCH}/${PROJECT_ID}_runtime/venv}"
 
 module purge || true
 conda deactivate 2>/dev/null || true
